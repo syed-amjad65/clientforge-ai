@@ -1,79 +1,63 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Query
 from pydantic import BaseModel
-from sentence_transformers import SentenceTransformer
+from typing import List
 import faiss
 import numpy as np
-import os
+from transformers import AutoTokenizer, AutoModel
+import torch
 from loguru import logger
 
-# Create FastAPI app
-app = FastAPI()
+# Initialize FastAPI
+app = FastAPI(title="ClientForge AI", description="Lightweight semantic search API")
 
-# Load embedding model
-model = SentenceTransformer("all-MiniLM-L6-v2")
+# Load HuggingFace model + tokenizer
+MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
+tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
+model = AutoModel.from_pretrained(MODEL_NAME)
 
-# Example documents
-docs = [
-    "ClientForge AI automates freelance proposal delivery",
-    "Analytics integration improves conversion tracking",
-    "FAISS enables fast semantic search"
-]
-
-# Build FAISS index
-embeddings = model.encode(docs)
-dimension = embeddings.shape[1]
+# FAISS index setup
+dimension = model.config.hidden_size
 index = faiss.IndexFlatL2(dimension)
-index.add(np.array(embeddings))
+documents: List[str] = []
 
-# Path for saving index
-INDEX_PATH = "data/clientforge.index"
-os.makedirs("data", exist_ok=True)
+# Helper: embed text
+def embed(texts: List[str]) -> np.ndarray:
+    inputs = tokenizer(texts, padding=True, truncation=True, return_tensors="pt")
+    with torch.no_grad():
+        embeddings = model(**inputs).last_hidden_state.mean(dim=1)
+    return embeddings.cpu().numpy()
 
-# Load index if exists, otherwise save initial one
-if os.path.exists(INDEX_PATH):
-    index = faiss.read_index(INDEX_PATH)
-else:
-    faiss.write_index(index, INDEX_PATH)
-
-# Input model for adding docs
-class DocInput(BaseModel):
+# Request schema
+class Doc(BaseModel):
     text: str
 
-# Home endpoint
+# Health check
 @app.get("/")
-def home():
-    return {"message": "ClientForge AI backend is running!"}
+def root():
+    return {"status": "ok", "message": "ClientForge AI running"}
 
-# Search endpoint
+# Add document
+@app.post("/add_doc")
+def add_doc(doc: Doc):
+    documents.append(doc.text)
+    vector = embed([doc.text])
+    index.add(vector)
+    logger.info(f"Added doc: {doc.text}")
+    return {"message": "Document added", "count": len(documents)}
+
+# Search documents
 @app.get("/search")
-def search(query: str):
-    query_vec = model.encode([query])
-    D, I = index.search(np.array(query_vec), k=3)
-    results = [docs[i] for i in I[0]]
+def search(query: str = Query(...)):
+    if len(documents) == 0:
+        return {"results": [], "message": "No documents indexed"}
+    vector = embed([query])
+    D, I = index.search(vector, k=min(5, len(documents)))
+    results = [documents[i] for i in I[0]]
     return {"query": query, "results": results}
 
-# Add document endpoint
-@app.post("/add_doc")
-def add_doc(doc: DocInput):
-    if doc.text in docs:
-        return {"message": "Document already exists", "doc": doc.text}
-    embedding = model.encode([doc.text])
-    index.add(np.array(embedding))
-    docs.append(doc.text)
-    faiss.write_index(index, INDEX_PATH)
-    logger.info(f"Added doc: {doc.text}")
-    return {"message": "Document added", "doc": doc.text}
-
-# Daily task endpoint: your "client hunt" job
+# Daily automation endpoint
 @app.post("/run_daily")
 def run_daily():
-    logger.info("Daily client hunt started")
-    keywords = ["freelance", "analytics", "tracking", "proposal", "FAISS"]
-    results = []
-    for kw in keywords:
-        qv = model.encode([kw])
-        D, I = index.search(np.array(qv), k=3)
-        found = [docs[i] for i in I[0]]
-        results.append({"kw": kw, "hits": found})
-    logger.info("Daily client hunt completed")
-    return {"status": "ok", "runs": results}
+    logger.info("Running daily client hunt...")
+    # Placeholder: add your automation logic here
+    return {"status": "success", "message": "Daily client hunt executed"}
